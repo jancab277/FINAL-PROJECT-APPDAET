@@ -1,60 +1,59 @@
-# validation.py -- Input safety module (Cabrera, Janis)
-# This file acts as the "bouncer". It checks what the user typed in the GUI
-# and stops the math engine from running if the numbers are unsafe or invalid.
-
+import math
 from config import FUNCTIONS
 
 
 def parse_x(text):
-    """
-    Try to turn the user's text for 'x' into a decimal number (float).
-    Raises a ValueError if they typed letters or symbols instead of a number.
-    """
+    cleaned = str(text).strip()
+    if not cleaned:
+        raise ValueError("Please enter a value for x.")
+
     try:
-        x_value = float(text)
-        return x_value
+        x_value = float(cleaned)
     except ValueError:
-        raise ValueError("Error: 'x' must be a valid number (e.g., 1.5 or -0.5).")
+        raise ValueError("x must be a valid number.")
+
+    if not math.isfinite(x_value):
+        raise ValueError("x must be a finite real number.")
+
+    return x_value
 
 
 def parse_n(text):
-    """
-    Try to turn the user's text for 'Terms' into a whole number (int).
-    Raises a ValueError if they typed letters, symbols, or decimals.
-    """
+    cleaned = str(text).strip()
+    if not cleaned:
+        raise ValueError("Please enter the number of terms.")
+
     try:
-        n_value = int(text)
-        return n_value
+        n_value = int(cleaned)
     except ValueError:
-        raise ValueError("Error: The number of terms must be a whole number (e.g., 3 or 5).")
+        raise ValueError("Number of terms must be a whole number.")
+
+    return n_value
 
 
 def validate_inputs(func, x_text, n_text):
-    """
-    Takes the raw text from the user, converts it, and checks it against 
-    the safe boundaries defined in config.py.
-    Returns the clean numbers (x, n) if safe, or raises an Error if not.
-    """
-    # 1. Make sure the math function actually exists in our config file
     if func not in FUNCTIONS:
-        raise ValueError("Error: Unsupported function selected.")
+        raise ValueError(f"Unsupported function: {func}")
 
-    # 2. Get the specific rules for the chosen function
-    rules = FUNCTIONS[func]
+    cfg = FUNCTIONS[func]
+    label = cfg["label"]
 
-    # 3. Convert the text inputs into actual Python numbers
-    x = parse_x(x_text)
-    n = parse_n(n_text)
+    x_value = parse_x(x_text)
+    n_value = parse_n(n_text)
 
-    # 4. Check if the 'x' value is inside the safe minimum and maximum boundaries
-    if x < rules["x_min"] or x > rules["x_max"]:
-        error_msg = "Error: For " + rules["label"] + ", 'x' must be between " + str(rules["x_min"]) + " and " + str(rules["x_max"]) + "."
-        raise ValueError(error_msg)
+    if func == "ln" and x_value <= 0:
+        raise ValueError("For ln(x), x must be greater than 0.")
 
-    # 5. Check if the number of terms is safe (at least 1, and not too high)
-    if n < 1 or n > rules["max_terms"]:
-        error_msg = "Error: For " + rules["label"] + ", terms must be between 1 and " + str(rules["max_terms"]) + "."
-        raise ValueError(error_msg)
+    domain_min = cfg.get("domain_min")
+    domain_max = cfg.get("domain_max")
 
-    # 6. If everything is correct, return the final numbers for calculation.
-    return x, n
+    if domain_min is not None and x_value < domain_min:
+        raise ValueError(f"For {label}, x must be at least {domain_min:.4f}.")
+    if domain_max is not None and x_value > domain_max:
+        raise ValueError(f"For {label}, x must be at most {domain_max:.4f}.")
+
+    max_terms = cfg.get("max_terms", 20)
+    if not 1 <= n_value <= max_terms:
+        raise ValueError(f"For {label}, number of terms must be between 1 and {max_terms}.")
+
+    return x_value, n_value
