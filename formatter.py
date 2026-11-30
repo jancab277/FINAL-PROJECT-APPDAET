@@ -57,7 +57,12 @@ def term_formula(func, k):
         return "1" if k == 1 else f"{sign}x^{p}/{p}!"
     if func == "ln":
         return "(x-1)" if k == 1 else f"{sign}(x-1)^{k}/{k}"
+    if func == "sinc":
+        p = 2 * k - 2
+        return "1" if k == 1 else f"{sign}x^{p}/{2 * k - 1}!"
     if func == "tan":
+        if k > len(_TAN_FORMULAS):
+            raise ValueError("tan(x) supports at most 5 terms.")
         return _TAN_FORMULAS[k - 1]
     raise ValueError("Unsupported function: " + str(func))
 
@@ -88,16 +93,29 @@ def series_n_terms(func, n):
     return FUNCTIONS[func]["label"] + " ≈ " + _join(term_formulas(func, n))
 
 
+def _substitute(formula, xs):
+    """Replace each x in a term formula by xs, adding '*' after a coefficient."""
+    out = ""
+    for ch in formula:
+        if ch == "x":
+            if out and out[-1].isdigit():
+                out += "*"
+            out += xs
+        else:
+            out += ch
+    return out
+
+
 def series_substituted(func, x, n):
     """The n-term polynomial with x replaced by its value."""
     xs = f"{x:g}"
     if x < 0:
         xs = "(" + xs + ")"
-    parts = [f.replace("x", xs) for f in term_formulas(func, n)]
+    parts = [_substitute(f, xs) for f in term_formulas(func, n)]
     return "≈ " + _join(parts)
 
 
 def series_evaluated(terms, approx):
     """The same sum with each term as a number, ending in the estimate."""
-    parts = [f"{t:.6g}" for t in terms]
+    parts = [f"{t:.6g}" if t != 0 else "0" for t in terms]   # avoids "-0"
     return "= " + _join(parts) + f" = {approx:.8f}"
