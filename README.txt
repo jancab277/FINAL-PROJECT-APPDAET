@@ -3,7 +3,8 @@ By Group 3 of BTIS1 | Aguilar, Bernal, Cabrera, Obille, Rivera
 
 
 WHAT DOES IT DO?
-The app approximates e^x, ln(x), sin(x), cos(x) and tan(x) by adding up a finite number of terms of each function's series. The user picks the function, an x value and the number of terms. 
+The app approximates e^x, ln(x), sin(x), cos(x), tan(x), sin(x/x) by adding up a finite number 
+of terms of each function's series. The user picks the function, an x value and the number of terms. 
 
 
 WHAT ARE THE REQUIREMENTS TO RUN THIS APPLICATION?
