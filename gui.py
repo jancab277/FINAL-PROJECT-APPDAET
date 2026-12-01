@@ -18,6 +18,8 @@ from matplotlib.backends.backend_pdf import PdfPages
 import plotting
 from plotting import draw_comparison, draw_partial_curves, export_figure
 
+import tkinter.font as tkfont
+
 # ---------------------------------------------------------------------------
 # Imports from the group's files, with TEMP fallbacks so this file runs alone.
 # ---------------------------------------------------------------------------
@@ -29,6 +31,36 @@ DEFAULT_FUNCTIONS = {
     "tan":  {"label": "tan(x)",   "x_min": -1.0, "x_max": 1.0, "max_terms": 5},
     "sinc": {"label": "sin(x)/x", "x_min": -6.0, "x_max": 6.0, "max_terms": 12},
 }
+
+# ---------------------------------------------------------------------------
+# Themes (colors + fonts) - edit these to re-skin the whole app
+# ---------------------------------------------------------------------------
+FONT = "Arial"          # available on both Windows and macOS
+MONO = "Courier New"    # available on both Windows and macOS
+
+THEMES = {
+    "light": {
+        "BG": "#f4f6fb",  "CARD": "#ffffff", "HEADER": "#1f3a8a",
+        "HEADER_SUB": "#c7d2fe", "ACCENT": "#2563eb", "ACCENT_HV": "#1d4ed8",
+        "TEXT": "#1f2937", "MUTED": "#6b7280", "BORDER": "#d9dfee",
+        "STRIPE": "#f3f6fc", "SELECT": "#dbe6ff", "HEADING": "#1f3a8a",
+        "ERROR_BG": "#fee2e2", "ERROR_FG": "#b91c1c",
+    },
+    "dark": {
+        "BG": "#0f172a",  "CARD": "#1e293b", "HEADER": "#172554",
+        "HEADER_SUB": "#93c5fd", "ACCENT": "#3b82f6", "ACCENT_HV": "#2563eb",
+        "TEXT": "#e5e7eb", "MUTED": "#94a3b8", "BORDER": "#334155",
+        "STRIPE": "#253349", "SELECT": "#334155", "HEADING": "#1e3a8a",
+        "ERROR_BG": "#7f1d1d", "ERROR_FG": "#fecaca",
+    },
+}
+
+APP_TITLE = "Taylor Series Mathematical Explorer"
+APP_DESC = (
+    "Approximate e^x, ln(x), sin(x), cos(x), tan(x) and sin(x)/x using Taylor series. "
+    "Pick a function, enter x and the number of terms, then compare the estimate "
+    "with the real value through a term-by-term table and a graph."
+)
 
 try:
     from config import FUNCTIONS as _CFG_FUNCTIONS
@@ -99,8 +131,12 @@ except ImportError:
 class TaylorApp:
     def __init__(self, root):
         self.root = root
-        root.title("Taylor Series Mathematical Explorer")
-        root.geometry("1150x740")
+        root.title(APP_TITLE)
+        root.geometry("1200x800")
+        root.minsize(1000, 700)
+
+        self.theme_name = "light"
+        self.c = THEMES[self.theme_name]
 
         self.label_to_key = {str(cfg["label"]): key for key, cfg in FUNCTIONS.items()}
         self.func_var = tk.StringVar(value=next(iter(self.label_to_key)))
@@ -114,93 +150,259 @@ class TaylorApp:
             name: tk.StringVar(value="-")
             for name in ("x", "n", "estimate", "real", "error")
         }
-
         self.last_func = None
         self.last_result = None
+        
+        global FONT
+        FONT = "Poppins" if "Poppins" in tkfont.families() else "Arial"
 
+        self._setup_style()
         self._build_widgets()
         self.update_limits()
 
     # ---------------- layout ----------------
     def _build_widgets(self):
-        # Top: inputs
-        top = ttk.Frame(self.root, padding=10)
-        top.pack(fill="x")
+        c = self.c
 
-        ttk.Label(top, text="Function:").grid(row=0, column=0, padx=(0, 4))
+        # ---------- Header banner (title + description) ----------
+        self.header = tk.Frame(self.root, bg=c["HEADER"])
+        self.header.pack(fill="x")
+        self.title_lbl = tk.Label(self.header, text="Σ  " + APP_TITLE, bg=c["HEADER"],
+                                  fg="white", font=(FONT, 18, "bold"), anchor="w")
+        self.title_lbl.pack(fill="x", padx=20, pady=(14, 2))
+        self.desc_lbl = tk.Label(self.header, text=APP_DESC, bg=c["HEADER"],
+                                 fg=c["HEADER_SUB"], font=(FONT, 10), anchor="w",
+                                 justify="left", wraplength=1100)
+        self.desc_lbl.pack(fill="x", padx=20, pady=(0, 14))
+        # keep the description wrapped correctly when the window is resized
+        self.header.bind("<Configure>",
+                         lambda e: self.desc_lbl.configure(wraplength=max(200, e.width - 40)))
+
+        # ---------- Input bar ----------
+        top = ttk.Frame(self.root, padding=(16, 12, 16, 4))
+        top.pack(fill="x")
+        top.columnconfigure(6, weight=1)   # pushes the theme button to the far right
+
+        ttk.Label(top, text="Function").grid(row=0, column=0, sticky="w")
+        ttk.Label(top, text="x").grid(row=0, column=1, sticky="w")
+        ttk.Label(top, text="Terms").grid(row=0, column=2, sticky="w")
+
         combo = ttk.Combobox(top, textvariable=self.func_var, state="readonly",
                              values=list(self.label_to_key), width=10)
-        combo.grid(row=0, column=1, padx=(0, 12))
+        combo.grid(row=1, column=0, padx=(0, 12))
         combo.bind("<<ComboboxSelected>>", lambda e: self.update_limits())
 
-        ttk.Label(top, text="x:").grid(row=0, column=2, padx=(0, 4))
-        ttk.Entry(top, textvariable=self.x_var, width=8).grid(row=0, column=3, padx=(0, 12))
+        ttk.Entry(top, textvariable=self.x_var, width=8).grid(row=1, column=1, padx=(0, 12))
+        ttk.Entry(top, textvariable=self.n_var, width=6).grid(row=1, column=2, padx=(0, 16))
 
-        ttk.Label(top, text="Terms:").grid(row=0, column=4, padx=(0, 4))
-        ttk.Entry(top, textvariable=self.n_var, width=6).grid(row=0, column=5, padx=(0, 12))
-
-        ttk.Button(top, text="Calculate", command=self.on_calculate).grid(row=0, column=6, padx=(0, 8))
-        ttk.Button(top, text="Export", command=self.on_export).grid(row=0, column=7, padx=(0, 12))
-
+        ttk.Button(top, text="Calculate", style="Accent.TButton",
+                   command=self.on_calculate).grid(row=1, column=3, padx=(0, 8))
+        ttk.Button(top, text="Export", command=self.on_export).grid(row=1, column=4, padx=(0, 16))
         ttk.Checkbutton(top, text="Show partial sums on graph", variable=self.partial_var,
-                        command=self.on_calculate).grid(row=0, column=8)
+                        command=self.on_calculate).grid(row=1, column=5)
 
-        ttk.Label(top, textvariable=self.hint_var, foreground="gray").grid(
-            row=1, column=0, columnspan=9, sticky="w", pady=(6, 0))
+        self.theme_btn = ttk.Button(top, text="Dark mode", command=self.toggle_theme)
+        self.theme_btn.grid(row=1, column=6, sticky="e")
 
-        # Bottom: error message area
-        ttk.Label(self.root, textvariable=self.error_var, foreground="red",
-                  padding=(10, 4)).pack(side="bottom", fill="x")
+        ttk.Label(top, textvariable=self.hint_var, style="Hint.TLabel").grid(
+            row=2, column=0, columnspan=7, sticky="w", pady=(6, 0))
 
-        # Middle: left (text) and right (graph)
-        body = ttk.Frame(self.root, padding=(10, 0))
+        # Enter key = Calculate
+        self.root.bind("<Return>", lambda e: self.on_calculate())
+
+        # ---------- Error bar (red only when there is a message) ----------
+        self.error_label = tk.Label(self.root, textvariable=self.error_var,
+                                    bg=c["BG"], fg=c["ERROR_FG"], font=(FONT, 10, "bold"),
+                                    anchor="w", padx=16, pady=6)
+        self.error_label.pack(side="bottom", fill="x")
+
+        # ---------- Body ----------
+        body = ttk.Frame(self.root, padding=(16, 8, 16, 0))
         body.pack(fill="both", expand=True)
         left = ttk.Frame(body)
-        left.pack(side="left", fill="both", expand=True)
+        left.pack(side="left", fill="both", expand=True, padx=(0, 8))
         right = ttk.Frame(body)
-        right.pack(side="right", fill="both", expand=True)
+        right.pack(side="right", fill="both", expand=True, padx=(8, 0))
 
-        # Results
-        results = ttk.LabelFrame(left, text="Results", padding=8)
-        results.pack(fill="x", pady=(0, 8))
+        # Results card
+        results = ttk.LabelFrame(left, text=" Results ", style="Card.TLabelframe", padding=10)
+        results.pack(fill="x", pady=(0, 10))
+        results.columnconfigure(1, weight=1)
         rows = [("x", "x"), ("Terms", "n"), ("Estimate", "estimate"),
                 ("Real value", "real"), ("Error", "error")]
         for i, (text, key) in enumerate(rows):
-            ttk.Label(results, text=text + ":").grid(row=i, column=0, sticky="w")
-            ttk.Label(results, textvariable=self.result_vars[key]).grid(
-                row=i, column=1, sticky="w", padx=10)
+            ttk.Label(results, text=text, style="Key.Card.TLabel").grid(
+                row=i, column=0, sticky="w", pady=1)
+            ttk.Label(results, textvariable=self.result_vars[key],
+                      style="Value.Card.TLabel").grid(row=i, column=1, sticky="w", padx=14)
 
-        # Series breakdown
-        series = ttk.LabelFrame(left, text="Series", padding=8)
-        series.pack(fill="x", pady=(0, 8))
-        ttk.Label(series, textvariable=self.series_var, font=("Consolas", 10),
-                  wraplength=520, justify="left").pack(anchor="w")
+        # Series card
+        series = ttk.LabelFrame(left, text=" Series ", style="Card.TLabelframe", padding=10)
+        series.pack(fill="x", pady=(0, 10))
+        ttk.Label(series, textvariable=self.series_var, style="Card.TLabel",
+                  font=(MONO, 9), wraplength=520, justify="left").pack(anchor="w")
 
-        # Term table
-        table = ttk.LabelFrame(left, text="Term table", padding=8)
-        table.pack(fill="both", expand=True)
+        # Term table card
+        table = ttk.LabelFrame(left, text=" Term table ", style="Card.TLabelframe", padding=8)
+        table.pack(fill="both", expand=True, pady=(0, 10))
         cols = ("k", "formula", "term", "total")
         self.tree = ttk.Treeview(table, columns=cols, show="headings", height=8)
         for col, head, width in (("k", "k", 40), ("formula", "Term formula", 150),
                                  ("term", "Term value", 120), ("total", "Running total", 120)):
             self.tree.heading(col, text=head)
             self.tree.column(col, width=width, anchor="center")
+        self.tree.tag_configure("odd", background=c["STRIPE"], foreground=c["TEXT"])
+        self.tree.tag_configure("even", background=c["CARD"], foreground=c["TEXT"])
         scroll = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
 
-        # Graph + interactive zoom/pan toolbar
-        self.fig = Figure(figsize=(6, 4.5), dpi=100)
+        # Graph card
+        graph_card = ttk.LabelFrame(right, text=" Graph ", style="Card.TLabelframe", padding=6)
+        graph_card.pack(fill="both", expand=True, pady=(0, 10))
+        self.fig = Figure(figsize=(6, 4.5), dpi=100, facecolor=c["CARD"])
         self.ax = self.fig.add_subplot(111)
         self.ax.set_title("Press Calculate to draw the graph")
-        self.canvas = FigureCanvasTkAgg(self.fig, master=right)
+        self._style_axes()
+        self.canvas = FigureCanvasTkAgg(self.fig, master=graph_card)
         self.canvas.get_tk_widget().pack(fill="both", expand=True)
 
-        toolbar_frame = ttk.Frame(right)
-        toolbar_frame.pack(fill="x")
-        self.toolbar = NavigationToolbar2Tk(self.canvas, toolbar_frame)
+        self.toolbar_frame = ttk.Frame(graph_card, style="Card.TFrame")
+        self.toolbar_frame.pack(fill="x")
+        self.toolbar = NavigationToolbar2Tk(self.canvas, self.toolbar_frame)
         self.toolbar.update()
+        self._style_toolbar()
+
+        # ---------------- theming ----------------
+    def _setup_style(self):
+        c = self.c
+        self.root.configure(bg=c["BG"])
+        s = ttk.Style()
+        s.theme_use("clam")   # the most customizable built-in theme
+
+        s.configure(".", background=c["BG"], foreground=c["TEXT"], font=(FONT, 10))
+        s.configure("TFrame", background=c["BG"])
+        s.configure("Card.TFrame", background=c["CARD"])
+        s.configure("TLabel", background=c["BG"], foreground=c["TEXT"])
+        s.configure("Hint.TLabel", foreground=c["MUTED"], font=(FONT, 9, "italic"))
+
+        # Cards
+        s.configure("Card.TLabelframe", background=c["CARD"], bordercolor=c["BORDER"],
+                    lightcolor=c["BORDER"], darkcolor=c["BORDER"],
+                    relief="solid", borderwidth=1)
+        s.configure("Card.TLabelframe.Label", background=c["CARD"],
+                    foreground=c["ACCENT"], font=(FONT, 10, "bold"))
+        s.configure("Card.TLabel", background=c["CARD"], foreground=c["TEXT"])
+        s.configure("Key.Card.TLabel", background=c["CARD"], foreground=c["MUTED"])
+        s.configure("Value.Card.TLabel", background=c["CARD"], foreground=c["TEXT"],
+                    font=(MONO, 10, "bold"))
+
+        # Inputs
+        s.configure("TEntry", fieldbackground=c["CARD"], foreground=c["TEXT"],
+                    insertcolor=c["TEXT"], bordercolor=c["BORDER"],
+                    lightcolor=c["BORDER"], darkcolor=c["BORDER"], padding=4)
+        s.configure("TCombobox", fieldbackground=c["CARD"], foreground=c["TEXT"],
+                    background=c["CARD"], arrowcolor=c["TEXT"],
+                    bordercolor=c["BORDER"], padding=4)
+        s.map("TCombobox",
+              fieldbackground=[("readonly", c["CARD"])],
+              foreground=[("readonly", c["TEXT"])],
+              selectbackground=[("readonly", c["CARD"])],
+              selectforeground=[("readonly", c["TEXT"])])
+        self.root.option_add("*TCombobox*Listbox.background", c["CARD"])
+        self.root.option_add("*TCombobox*Listbox.foreground", c["TEXT"])
+        self.root.option_add("*TCombobox*Listbox.selectBackground", c["ACCENT"])
+        self.root.option_add("*TCombobox*Listbox.selectForeground", "white")
+        s.configure("TCheckbutton", background=c["BG"], foreground=c["TEXT"])
+        s.map("TCheckbutton", background=[("active", c["BG"])])
+
+        # Buttons
+        s.configure("TButton", padding=(12, 6), background=c["CARD"],
+                    foreground=c["TEXT"], bordercolor=c["BORDER"],
+                    lightcolor=c["CARD"], darkcolor=c["CARD"], focuscolor=c["CARD"])
+        s.map("TButton", background=[("active", c["STRIPE"])])
+        s.configure("Accent.TButton", background=c["ACCENT"], foreground="white",
+                    font=(FONT, 10, "bold"), borderwidth=0, padding=(16, 7),
+                    lightcolor=c["ACCENT"], darkcolor=c["ACCENT"])
+        s.map("Accent.TButton", background=[("active", c["ACCENT_HV"])])
+
+        # Table
+        s.configure("Treeview", background=c["CARD"], fieldbackground=c["CARD"],
+                    foreground=c["TEXT"], rowheight=26, bordercolor=c["BORDER"],
+                    font=(MONO, 9))
+        s.configure("Treeview.Heading", background=c["HEADING"], foreground="white",
+                    font=(FONT, 9, "bold"), padding=6, relief="flat")
+        s.map("Treeview.Heading", background=[("active", c["ACCENT"])])
+        s.map("Treeview", background=[("selected", c["SELECT"])],
+              foreground=[("selected", c["TEXT"])])
+
+        # Scrollbar
+        s.configure("Vertical.TScrollbar", background=c["BORDER"], troughcolor=c["BG"],
+                    bordercolor=c["BG"], arrowcolor=c["TEXT"])
+
+    def _style_axes(self, ax=None):
+        """Color the graph (axes, text, legend) to match the current theme."""
+        ax = ax or self.ax
+        c = self.c
+        ax.set_facecolor(c["CARD"])
+        ax.title.set_color(c["TEXT"])
+        ax.xaxis.label.set_color(c["TEXT"])
+        ax.yaxis.label.set_color(c["TEXT"])
+        ax.tick_params(colors=c["MUTED"])
+        for spine in ax.spines.values():
+            spine.set_color(c["BORDER"])
+        legend = ax.get_legend()
+        if legend:
+            legend.get_frame().set_facecolor(c["CARD"])
+            legend.get_frame().set_edgecolor(c["BORDER"])
+            for text in legend.get_texts():
+                text.set_color(c["TEXT"])
+
+    def toggle_theme(self):
+        self.theme_name = "dark" if self.theme_name == "light" else "light"
+        self.apply_theme()
+
+    def apply_theme(self):
+        """Re-color every widget, the table stripes and the graph."""
+        self.c = c = THEMES[self.theme_name]
+        self._setup_style()
+        self._style_toolbar()
+
+        self.header.configure(bg=c["HEADER"])
+        self.title_lbl.configure(bg=c["HEADER"], fg="white")
+        self.desc_lbl.configure(bg=c["HEADER"], fg=c["HEADER_SUB"])
+        self.error_label.configure(bg=c["ERROR_BG"] if self.error_var.get() else c["BG"],
+                                   fg=c["ERROR_FG"])
+        self.tree.tag_configure("odd", background=c["STRIPE"], foreground=c["TEXT"])
+        self.tree.tag_configure("even", background=c["CARD"], foreground=c["TEXT"])
+        self.theme_btn.configure(text="Light mode" if self.theme_name == "dark" else "Dark mode")
+
+        self.fig.set_facecolor(c["CARD"])
+        if self.last_result is not None:
+            self.show_plot(self.last_func, self.last_result)
+        else:
+            self._style_axes()
+            self.canvas.draw()
+
+    def _style_toolbar(self):
+        """Recolor the Matplotlib toolbar (and the x, y readout) to match the theme."""
+        c = self.c
+        self.toolbar_frame.configure(style="Card.TFrame")
+
+        def paint(widget):
+            for opt, val in (("background", c["CARD"]),
+                             ("highlightbackground", c["CARD"]),
+                             ("activebackground", c["STRIPE"]),
+                             ("foreground", c["TEXT"])):
+                try:
+                    widget.configure(**{opt: val})
+                except tk.TclError:
+                    pass   # this widget doesn't support that option, skip it
+            for child in widget.winfo_children():
+                paint(child)
+
+        paint(self.toolbar)
 
     # ---------------- helpers ----------------
     def _current_func(self):
@@ -244,7 +446,8 @@ class TaylorApp:
         terms, sums = result["terms"], result["sums"]
         formulas = result.get("formulas") or [""] * len(terms)
         for k, (f, t, s) in enumerate(zip(formulas, terms, sums), start=1):
-            self.tree.insert("", "end", values=(k, f, f"{t:.6f}", f"{s:.6f}"))
+            tag = "odd" if k % 2 else "even"
+            self.tree.insert("", "end", values=(k, f, f"{t:.6f}", f"{s:.6f}"), tags=(tag,))
 
     def show_series(self, result):
         """Fill the Series panel (general, n-term, substituted, evaluated)."""
@@ -257,7 +460,9 @@ class TaylorApp:
         draw_comparison(self.ax, func, result["n"], result["x"], result["approx"])
         if self.partial_var.get():
             draw_partial_curves(self.ax, func, result["n"], x_value=result["x"])
+        self._style_axes()          # apply light/dark colors after drawing
         self.canvas.draw()
+
 
     def _export_pdf_report(self, filepath):
         """Generate a clean, non-overlapping single-page PDF report."""
@@ -429,8 +634,8 @@ class TaylorApp:
             messagebox.showerror("Export Failed", f"Could not save file:\n{err}")
 
     def show_error(self, msg):
-        """Display the validation message (empty string clears it)."""
         self.error_var.set(msg)
+        self.error_label.configure(bg=self.c["ERROR_BG"] if msg else self.c["BG"])
 
 
 # Quick standalone test: run `python gui.py`
