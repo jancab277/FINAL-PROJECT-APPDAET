@@ -11,6 +11,7 @@ import textwrap
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
+import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.backends.backend_pdf import PdfPages
@@ -152,7 +153,7 @@ class TaylorApp:
         }
         self.last_func = None
         self.last_result = None
-        
+
         global FONT
         FONT = "Poppins" if "Poppins" in tkfont.families() else "Arial"
 
@@ -181,7 +182,7 @@ class TaylorApp:
         # ---------- Input bar ----------
         top = ttk.Frame(self.root, padding=(16, 12, 16, 4))
         top.pack(fill="x")
-        top.columnconfigure(6, weight=1)   # pushes the theme button to the far right
+        top.columnconfigure(7, weight=1)   # pushes the theme button to the far right
 
         ttk.Label(top, text="Function").grid(row=0, column=0, sticky="w")
         ttk.Label(top, text="x").grid(row=0, column=1, sticky="w")
@@ -197,15 +198,16 @@ class TaylorApp:
 
         ttk.Button(top, text="Calculate", style="Accent.TButton",
                    command=self.on_calculate).grid(row=1, column=3, padx=(0, 8))
-        ttk.Button(top, text="Export", command=self.on_export).grid(row=1, column=4, padx=(0, 16))
+        ttk.Button(top, text="Export", command=self.on_export).grid(row=1, column=4, padx=(0, 8))
+        ttk.Button(top, text="Expand table", command=self.open_full_table).grid(row=1, column=5, padx=(0, 16))
         ttk.Checkbutton(top, text="Show partial sums on graph", variable=self.partial_var,
-                        command=self.on_calculate).grid(row=1, column=5)
+                        command=self.on_calculate).grid(row=1, column=6)
 
         self.theme_btn = ttk.Button(top, text="Dark mode", command=self.toggle_theme)
-        self.theme_btn.grid(row=1, column=6, sticky="e")
+        self.theme_btn.grid(row=1, column=7, sticky="e")
 
         ttk.Label(top, textvariable=self.hint_var, style="Hint.TLabel").grid(
-            row=2, column=0, columnspan=7, sticky="w", pady=(6, 0))
+            row=2, column=0, columnspan=8, sticky="w", pady=(6, 0))
 
         # Enter key = Calculate
         self.root.bind("<Return>", lambda e: self.on_calculate())
@@ -236,11 +238,19 @@ class TaylorApp:
             ttk.Label(results, textvariable=self.result_vars[key],
                       style="Value.Card.TLabel").grid(row=i, column=1, sticky="w", padx=14)
 
-        # Series card
-        series = ttk.LabelFrame(left, text=" Series ", style="Card.TLabelframe", padding=10)
+        # Series card (scrollable so long expansions don't push the table off-screen)
+        series = ttk.LabelFrame(left, text=" Series ", style="Card.TLabelframe", padding=8)
         series.pack(fill="x", pady=(0, 10))
-        ttk.Label(series, textvariable=self.series_var, style="Card.TLabel",
-                  font=(MONO, 9), wraplength=520, justify="left").pack(anchor="w")
+        self.series_text = tk.Text(
+            series, height=6, wrap="word", font=(MONO, 9),
+            bg=c["CARD"], fg=c["TEXT"], bd=0, highlightthickness=0,
+        )
+        series_scroll = ttk.Scrollbar(series, orient="vertical", command=self.series_text.yview)
+        self.series_text.configure(yscrollcommand=series_scroll.set)
+        self.series_text.insert("1.0", self.series_var.get())
+        self.series_text.configure(state="disabled")
+        self.series_text.pack(side="left", fill="x", expand=True)
+        series_scroll.pack(side="right", fill="y")
 
         # Term table card
         table = ttk.LabelFrame(left, text=" Term table ", style="Card.TLabelframe", padding=8)
@@ -274,7 +284,7 @@ class TaylorApp:
         self.toolbar.update()
         self._style_toolbar()
 
-        # ---------------- theming ----------------
+    # ---------------- theming ----------------
     def _setup_style(self):
         c = self.c
         self.root.configure(bg=c["BG"])
@@ -372,6 +382,7 @@ class TaylorApp:
         self.header.configure(bg=c["HEADER"])
         self.title_lbl.configure(bg=c["HEADER"], fg="white")
         self.desc_lbl.configure(bg=c["HEADER"], fg=c["HEADER_SUB"])
+        self.series_text.configure(bg=c["CARD"], fg=c["TEXT"])
         self.error_label.configure(bg=c["ERROR_BG"] if self.error_var.get() else c["BG"],
                                    fg=c["ERROR_FG"])
         self.tree.tag_configure("odd", background=c["STRIPE"], foreground=c["TEXT"])
@@ -453,8 +464,12 @@ class TaylorApp:
         """Fill the Series panel (general, n-term, substituted, evaluated)."""
         lines = [result.get("general", ""), result.get("n_terms_text", ""),
                  result.get("substituted", ""), result.get("evaluated", "")]
-        text = "\n".join(line for line in lines if line)
-        self.series_var.set(text or "(series text not available yet)")
+        text = "\n".join(line for line in lines if line) or "(series text not available yet)"
+        self.series_var.set(text)
+        self.series_text.configure(state="normal")
+        self.series_text.delete("1.0", "end")
+        self.series_text.insert("1.0", text)
+        self.series_text.configure(state="disabled")
 
     def show_plot(self, func, result):
         draw_comparison(self.ax, func, result["n"], result["x"], result["approx"])
@@ -463,105 +478,190 @@ class TaylorApp:
         self._style_axes()          # apply light/dark colors after drawing
         self.canvas.draw()
 
+    def open_full_table(self):
+        """Open the Term table in a large, resizable full-screen-ready window."""
+        if self.last_result is None or self.last_func is None:
+            messagebox.showinfo("No Table Data", "Please run Calculate first.")
+            return
+
+        c = self.c
+        res = self.last_result
+        label = FUNCTIONS[self.last_func]["label"]
+
+        win = tk.Toplevel(self.root)
+        win.title(f"Full Term Table — {label} (x = {res['x']}, n = {res['n']})")
+        win.geometry("950x650")
+        win.configure(bg=c["BG"])
+
+        bar = tk.Frame(win, bg=c["HEADER"], padx=16, pady=10)
+        bar.pack(fill="x")
+        tk.Label(
+            bar,
+            text=f"{label}  |  x = {res['x']}  |  Terms = {res['n']}  |  Estimate = {res['approx']:.10f}",
+            bg=c["HEADER"], fg="white", font=(FONT, 11, "bold"), anchor="w",
+        ).pack(side="left")
+
+        frame = ttk.Frame(win, padding=12)
+        frame.pack(fill="both", expand=True)
+
+        cols = ("k", "formula", "term", "total")
+        tree = ttk.Treeview(frame, columns=cols, show="headings")
+        for col, head, width in (
+            ("k", "k", 70),
+            ("formula", "Term formula", 340),
+            ("term", "Term value", 220),
+            ("total", "Running total", 220),
+        ):
+            tree.heading(col, text=head)
+            tree.column(col, width=width, anchor="center")
+
+        tree.tag_configure("odd", background=c["STRIPE"], foreground=c["TEXT"])
+        tree.tag_configure("even", background=c["CARD"], foreground=c["TEXT"])
+
+        formulas = res.get("formulas") or [""] * len(res["terms"])
+        for k, (f, t, s) in enumerate(zip(formulas, res["terms"], res["sums"]), start=1):
+            tag = "odd" if k % 2 else "even"
+            tree.insert("", "end", values=(k, f, f"{t:.10f}", f"{s:.10f}"), tags=(tag,))
+
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
 
     def _export_pdf_report(self, filepath):
-        """Generate a clean, non-overlapping single-page PDF report."""
+        """Generate a clean, multi-page PDF report supporting up to 50+ terms without clipping."""
         res = self.last_result
         func = self.last_func
         label = FUNCTIONS[func]["label"]
 
-        pdf_fig = Figure(figsize=(8.5, 11.0), dpi=150)
-
-        # Title banner
-        pdf_fig.text(
-            0.5, 0.965,
-            "Taylor Series Mathematical Explorer — Complete Report",
-            ha="center", va="top", fontsize=14, fontweight="bold",
-        )
-        pdf_fig.text(
-            0.5, 0.942,
-            f"Function: {label}   |   x = {res['x']}   |   Terms (n) = {res['n']}",
-            ha="center", va="top", fontsize=10, color="#333333",
-        )
-
-        # 1. Top-Left: Results Summary (compact width so it never touches the graph)
-        results_text = (
-            "RESULTS SUMMARY\n"
-            "──────────────────────────\n"
-            f"x          : {res['x']}\n"
-            f"Terms (n)  : {res['n']}\n"
-            f"Estimate   : {res['approx']:.10f}\n"
-            f"Real value : {res['reference']:.10f}\n"
-            f"Error      : {res['error']:.10f}"
-        )
-        pdf_fig.text(
-            0.07, 0.905, results_text,
-            ha="left", va="top", fontsize=8.5, family="monospace",
-            bbox=dict(boxstyle="round,pad=0.6", facecolor="#f7f9fc", edgecolor="#cccccc"),
-        )
-
-        # 2. Top-Right: Comparison Graph
-        ax_graph = pdf_fig.add_axes([0.50, 0.65, 0.43, 0.255])
-        draw_comparison(ax_graph, func, res["n"], res["x"], res["approx"])
-        if self.partial_var.get():
-            draw_partial_curves(ax_graph, func, res["n"], x_value=res["x"])
-        ax_graph.title.set_fontsize(9)
-        ax_graph.xaxis.label.set_fontsize(8)
-        ax_graph.yaxis.label.set_fontsize(8)
-        ax_graph.tick_params(labelsize=7)
-        leg = ax_graph.get_legend()
-        if leg:
-            for text in leg.get_texts():
-                text.set_fontsize(6.5)
-
-        # 3. Middle: Full-Width Wrapped Series Breakdown (prevents overlapping or clipping)
-        raw_series = self.series_var.get().splitlines()
-        wrapped_lines = []
-        for line in raw_series:
-            wrapped_lines.extend(
-                textwrap.wrap(line, width=88, subsequent_indent="    ") or [""]
-            )
-        if len(wrapped_lines) > 10:
-            wrapped_lines = wrapped_lines[:9] + ["    ..."]
-
-        series_box_text = "SERIES BREAKDOWN\n" + "\n".join(wrapped_lines)
-        pdf_fig.text(
-            0.07, 0.595, series_box_text,
-            ha="left", va="top", fontsize=8.0, family="monospace",
-            bbox=dict(boxstyle="round,pad=0.55", facecolor="#f7f9fc", edgecolor="#cccccc"),
-        )
-
-        # 4. Bottom: Term-by-Term Breakdown Table
-        ax_table = pdf_fig.add_axes([0.07, 0.04, 0.86, 0.39])
-        ax_table.axis("off")
-        ax_table.set_title("Term-by-Term Breakdown", loc="left", fontsize=10, fontweight="bold", pad=4)
-
         formulas = res.get("formulas") or [""] * len(res["terms"])
-        cell_rows = [
+        all_rows = [
             [str(k), fm, f"{tm:.6f}", f"{sm:.6f}"]
             for k, (fm, tm, sm) in enumerate(zip(formulas, res["terms"], res["sums"]), start=1)
         ]
 
-        tbl = ax_table.table(
-            cellText=cell_rows,
-            colLabels=["k", "Term Formula", "Term Value", "Running Total"],
-            colWidths=[0.08, 0.44, 0.24, 0.24],
-            loc="upper center",
-            cellLoc="center",
-        )
-        tbl.auto_set_font_size(False)
-        tbl.set_fontsize(8)
-        row_scale = 1.25 if len(cell_rows) <= 12 else 0.95
-        tbl.scale(1.0, row_scale)
+        # Split table into chunks of 32 rows per page so 50 terms never clip
+        rows_per_page = 32
+        table_chunks = [
+            all_rows[i:i + rows_per_page]
+            for i in range(0, max(1, len(all_rows)), rows_per_page)
+        ]
+        total_pages = 2 + len(table_chunks)
 
-        for col_idx in range(4):
-            header_cell = tbl[(0, col_idx)]
-            header_cell.set_facecolor("#1f77b4")
-            header_cell.get_text().set_color("white")
-            header_cell.get_text().set_weight("bold")
+        def _add_page_header(fig, subtitle, page_num):
+            fig.text(
+                0.5, 0.965,
+                "Taylor Series Mathematical Explorer — Complete Report",
+                ha="center", va="top", fontsize=14, fontweight="bold",
+            )
+            fig.text(
+                0.5, 0.940,
+                f"Function: {label}   |   x = {res['x']}   |   Terms (n) = {res['n']}   |   {subtitle}",
+                ha="center", va="top", fontsize=9.5, color="#333333",
+            )
+            fig.text(
+                0.5, 0.02,
+                f"Page {page_num} of {total_pages}",
+                ha="center", va="bottom", fontsize=8.5, color="#666666",
+            )
 
         with PdfPages(filepath) as pdf:
-            pdf.savefig(pdf_fig)
+            # ---------------------------------------------------------------
+            # PAGE 1: Results Summary + Large Comparison Graph
+            # ---------------------------------------------------------------
+            fig1 = Figure(figsize=(8.5, 11.0), dpi=150)
+            _add_page_header(fig1, "Results & Visual Comparison", 1)
+
+            results_text = (
+                "RESULTS SUMMARY\n"
+                "──────────────────────────────────────────\n"
+                f"Function   : {label}\n"
+                f"x          : {res['x']}\n"
+                f"Terms (n)  : {res['n']}\n"
+                f"Estimate   : {res['approx']:.10f}\n"
+                f"Real value : {res['reference']:.10f}\n"
+                f"Error      : {res['error']:.10f}"
+            )
+            fig1.text(
+                0.08, 0.895, results_text,
+                ha="left", va="top", fontsize=9.5, family="monospace",
+                bbox=dict(boxstyle="round,pad=0.7", facecolor="#f7f9fc", edgecolor="#cccccc"),
+            )
+
+            ax_graph = fig1.add_axes([0.10, 0.14, 0.80, 0.52])
+            draw_comparison(ax_graph, func, res["n"], res["x"], res["approx"])
+            if self.partial_var.get():
+                draw_partial_curves(ax_graph, func, res["n"], x_value=res["x"])
+            ax_graph.title.set_fontsize(11)
+            ax_graph.xaxis.label.set_fontsize(9.5)
+            ax_graph.yaxis.label.set_fontsize(9.5)
+            ax_graph.tick_params(labelsize=8.5)
+
+            pdf.savefig(fig1)
+            plt.close(fig1)
+
+            # ---------------------------------------------------------------
+            # PAGE 2: Complete Series Breakdown (Unclipped)
+            # ---------------------------------------------------------------
+            fig2 = Figure(figsize=(8.5, 11.0), dpi=150)
+            _add_page_header(fig2, "Complete Series Expansion", 2)
+
+            raw_series = self.series_var.get().splitlines()
+            wrapped_lines = []
+            for line in raw_series:
+                wrapped_lines.extend(
+                    textwrap.wrap(line, width=86, subsequent_indent="    ") or [""]
+                )
+                wrapped_lines.append("")  # blank separator between stages
+
+            series_box_text = "SERIES BREAKDOWN\n" + "─" * 86 + "\n" + "\n".join(wrapped_lines).strip()
+            fig2.text(
+                0.07, 0.895, series_box_text,
+                ha="left", va="top", fontsize=8.0, family="monospace",
+                bbox=dict(boxstyle="round,pad=0.65", facecolor="#f7f9fc", edgecolor="#cccccc"),
+            )
+
+            pdf.savefig(fig2)
+            plt.close(fig2)
+
+            # ---------------------------------------------------------------
+            # PAGE 3+: Paginated Term-by-Term Table
+            # ---------------------------------------------------------------
+            for chunk_idx, chunk in enumerate(table_chunks):
+                page_num = 3 + chunk_idx
+                fig_tbl = Figure(figsize=(8.5, 11.0), dpi=150)
+                start_k = chunk[0][0]
+                end_k = chunk[-1][0]
+                _add_page_header(fig_tbl, f"Term-by-Term Table (Terms {start_k}–{end_k})", page_num)
+
+                ax_table = fig_tbl.add_axes([0.07, 0.06, 0.86, 0.83])
+                ax_table.axis("off")
+
+                tbl = ax_table.table(
+                    cellText=chunk,
+                    colLabels=["k", "Term Formula", "Term Value", "Running Total"],
+                    colWidths=[0.08, 0.44, 0.24, 0.24],
+                    loc="upper center",
+                    cellLoc="center",
+                )
+                tbl.auto_set_font_size(False)
+                tbl.set_fontsize(8.5)
+                tbl.scale(1.0, 1.35)
+
+                for col_idx in range(4):
+                    header_cell = tbl[(0, col_idx)]
+                    header_cell.set_facecolor("#1f3a8a")
+                    header_cell.get_text().set_color("white")
+                    header_cell.get_text().set_weight("bold")
+
+                # Subtle alternating row stripes matching the app
+                for row_idx in range(1, len(chunk) + 1):
+                    bg = "#f3f6fc" if row_idx % 2 == 1 else "#ffffff"
+                    for col_idx in range(4):
+                        tbl[(row_idx, col_idx)].set_facecolor(bg)
+
+                pdf.savefig(fig_tbl)
+                plt.close(fig_tbl)
 
     def on_export(self):
         """Export full report as PDF (default), TXT, CSV, or standalone PNG graph."""
