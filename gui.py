@@ -63,6 +63,8 @@ APP_DESC = (
     "with the real value through a term-by-term table and a graph."
 )
 
+ZOOM_FACTOR = 0.85   # smaller = faster zoom per scroll step (0.85 = 15% per step)
+
 try:
     from config import FUNCTIONS as _CFG_FUNCTIONS
     FUNCTIONS = dict(_CFG_FUNCTIONS)
@@ -201,7 +203,7 @@ class TaylorApp:
         ttk.Button(top, text="Export", command=self.on_export).grid(row=1, column=4, padx=(0, 8))
         ttk.Button(top, text="Expand table", command=self.open_full_table).grid(row=1, column=5, padx=(0, 16))
         ttk.Checkbutton(top, text="Show partial sums on graph", variable=self.partial_var,
-                        command=self.on_calculate).grid(row=1, column=6)
+                        command=self.on_partial_toggle).grid(row=1, column=6)
 
         self.theme_btn = ttk.Button(top, text="Dark mode", command=self.toggle_theme)
         self.theme_btn.grid(row=1, column=7, sticky="e")
@@ -271,6 +273,15 @@ class TaylorApp:
         # Graph card
         graph_card = ttk.LabelFrame(right, text=" Graph ", style="Card.TLabelframe", padding=6)
         graph_card.pack(fill="both", expand=True, pady=(0, 10))
+
+        # ---- NEW: navigation hint + reset button ----
+        graph_head = ttk.Frame(graph_card, style="Card.TFrame")
+        graph_head.pack(fill="x")
+        ttk.Label(graph_head, text="Scroll = zoom  •  Drag = pan  •  Double-click = reset",
+                  style="Key.Card.TLabel").pack(side="left")
+        ttk.Button(graph_head, text="Reset view", command=self.reset_view).pack(side="right")
+        # ---------------------------------------------
+
         self.fig = Figure(figsize=(6, 4.5), dpi=100, facecolor=c["CARD"])
         self.ax = self.fig.add_subplot(111)
         self.ax.set_title("Press Calculate to draw the graph")
@@ -283,6 +294,7 @@ class TaylorApp:
         self.toolbar = NavigationToolbar2Tk(self.canvas, self.toolbar_frame)
         self.toolbar.update()
         self._style_toolbar()
+        self._init_navigation()
 
     # ---------------- theming ----------------
     def _setup_style(self):
@@ -391,7 +403,7 @@ class TaylorApp:
 
         self.fig.set_facecolor(c["CARD"])
         if self.last_result is not None:
-            self.show_plot(self.last_func, self.last_result)
+            self._refresh_curves()
         else:
             self._style_axes()
             self.canvas.draw()
@@ -472,11 +484,118 @@ class TaylorApp:
         self.series_text.configure(state="disabled")
 
     def show_plot(self, func, result):
+        """Fresh calculation: draw the default window and remember it as the 'home' view."""
         draw_comparison(self.ax, func, result["n"], result["x"], result["approx"])
         if self.partial_var.get():
             draw_partial_curves(self.ax, func, result["n"], x_value=result["x"])
-        self._style_axes()          # apply light/dark colors after drawing
+        self._style_axes()
+        self.home_view = (self.ax.get_xlim(), self.ax.get_ylim())
+        self._computed_range = self.home_view[0]
+        self.toolbar.update()          # clear the toolbar's old zoom history
         self.canvas.draw()
+
+    # ---------------- graph navigation (zoom / pan like Desmos) ----------------
+    def _init_navigation(self):
+        self.home_view = None          # (xlim, ylim) right after Calculate
+        self._computed_range = None    # x-range the curves were calculated for
+        self._drag = None
+        self._refresh_job = None
+        self._refreshing = False
+        self.canvas.mpl_connect("scroll_event", self._on_scroll)
+        self.canvas.mpl_connect("button_press_event", self._on_press)
+        self.canvas.mpl_connect("motion_notify_event", self._on_motion)
+        self.canvas.mpl_connect("button_release_event", self._on_release)
+        self.canvas.mpl_connect("draw_event", self._on_draw)
+
+    def _on_scroll(self, event):
+        """Mouse wheel: zoom in/out around the cursor."""
+        if event.inaxes != self.ax or self.last_result is None:
+            return
+        sign = 1 if event.button == "up" else -1
+        amount = max(abs(event.step), 0.25)      # keeps trackpads from being too fast/slow
+        factor = ZOOM_FACTOR ** (sign * amount)  # < 1 means zoom in
+        x0, x1 = self.ax.get_xlim()
+        y0, y1 = self.ax.get_ylim()
+        xc, yc = event.xdata, event.ydata
+        self.ax.set_xlim(xc - (xc - x0) * factor, xc + (x1 - xc) * factor)
+        self.ax.set_ylim(yc - (yc - y0) * factor, yc + (y1 - yc) * factor)
+        self.canvas.draw_idle()
+
+    def _on_press(self, event):
+        """Left click: start panning. Double-click: reset the view."""
+        if event.inaxes != self.ax or self.last_result is None or self.toolbar.mode:
+            return                                # toolbar zoom/pan tool is active
+        if event.dblclick:
+            self.reset_view()
+            return
+        if event.button == 1:
+            self._drag = (event.x, event.y, self.ax.get_xlim(), self.ax.get_ylim())
+            self.canvas.get_tk_widget().configure(cursor="fleur")
+
+    def _on_motion(self, event):
+        if self._drag is None or event.x is None:
+            return
+        px, py, (x0, x1), (y0, y1) = self._drag
+        box = self.ax.bbox
+        dx = (event.x - px) / box.width * (x1 - x0)
+        dy = (event.y - py) / box.height * (y1 - y0)
+        self.ax.set_xlim(x0 - dx, x1 - dx)
+        self.ax.set_ylim(y0 - dy, y1 - dy)
+        self.canvas.draw_idle()
+
+    def _on_release(self, event):
+        if self._drag is not None:
+            self._drag = None
+            self.canvas.get_tk_widget().configure(cursor="")
+
+    def _on_draw(self, event):
+        """After any view change, recalculate the curves if the view left the calculated range."""
+        if self._refreshing or self.last_result is None or self._computed_range is None:
+            return
+        lo, hi = self._computed_range
+        v0, v1 = self.ax.get_xlim()
+        if v0 < lo or v1 > hi or (v1 - v0) < 0.2 * (hi - lo):
+            if self._refresh_job is not None:
+                self.root.after_cancel(self._refresh_job)
+            self._refresh_job = self.root.after(120, self._refresh_curves)
+
+    def _refresh_curves(self):
+        """Redraw the curves for the visible x-range (plus a margin), keeping the current view."""
+        self._refresh_job = None
+        if self.last_result is None:
+            return
+        res, func = self.last_result, self.last_func
+        x0, x1 = self.ax.get_xlim()
+        y0, y1 = self.ax.get_ylim()
+        width = x1 - x0
+        lo, hi = x0 - 0.5 * width, x1 + 0.5 * width
+        self._refreshing = True
+        try:
+            draw_comparison(self.ax, func, res["n"], res["x"], res["approx"],
+                            x_min=lo, x_max=hi)
+            if self.partial_var.get():
+                draw_partial_curves(self.ax, func, res["n"], x_min=lo, x_max=hi,
+                                    x_value=res["x"])
+            self._style_axes()
+            self.ax.set_xlim(x0, x1)
+            self.ax.set_ylim(y0, y1)
+            self._computed_range = (lo, hi)
+            self.canvas.draw()
+        finally:
+            self._refreshing = False
+
+    def reset_view(self):
+        """Go back to the view you got right after pressing Calculate."""
+        if self.last_result is None or self.home_view is None:
+            return
+        self.ax.set_xlim(*self.home_view[0])
+        self.ax.set_ylim(*self.home_view[1])
+        self.canvas.draw_idle()
+
+    def on_partial_toggle(self):
+        """Show/hide the partial-sum curves without losing your zoom."""
+        if self.last_result is not None:
+            self._refresh_curves()
 
     def open_full_table(self):
         """Open the Term table in a large, resizable full-screen-ready window."""
