@@ -274,13 +274,15 @@ class TaylorApp:
         graph_card = ttk.LabelFrame(right, text=" Graph ", style="Card.TLabelframe", padding=6)
         graph_card.pack(fill="both", expand=True, pady=(0, 10))
 
-        # ---- NEW: navigation hint + reset button ----
+        # ---- NEW: navigation hint + zoom/reset buttons ----
         graph_head = ttk.Frame(graph_card, style="Card.TFrame")
         graph_head.pack(fill="x")
         ttk.Label(graph_head, text="Scroll = zoom  •  Drag = pan  •  Double-click = reset",
                   style="Key.Card.TLabel").pack(side="left")
         ttk.Button(graph_head, text="Reset view", command=self.reset_view).pack(side="right")
-        # ---------------------------------------------
+        ttk.Button(graph_head, text="🔍+", width=5, command=self.zoom_in).pack(side="right", padx=(0, 4))
+        ttk.Button(graph_head, text="🔍−", width=5, command=self.zoom_out).pack(side="right", padx=(0, 4))
+        # --------------------------------------------------
 
         self.fig = Figure(figsize=(6, 4.5), dpi=100, facecolor=c["CARD"])
         self.ax = self.fig.add_subplot(111)
@@ -431,6 +433,10 @@ class TaylorApp:
     def _current_func(self):
         return self.label_to_key[self.func_var.get()]
 
+    def show_error(self, msg):
+        self.error_var.set(msg)
+        self.error_label.configure(bg=self.c["ERROR_BG"] if msg else self.c["BG"])
+
     # ---------------- actions ----------------
     def update_limits(self):
         """Update the hint label when the function changes (no -2 to 2 graph limit)."""
@@ -506,6 +512,28 @@ class TaylorApp:
         self.canvas.mpl_connect("motion_notify_event", self._on_motion)
         self.canvas.mpl_connect("button_release_event", self._on_release)
         self.canvas.mpl_connect("draw_event", self._on_draw)
+
+    def zoom_in(self):
+        """Zoom into the center of the graph."""
+        self._zoom_center(ZOOM_FACTOR)
+
+    def zoom_out(self):
+        """Zoom out from the center of the graph to see more of the curve."""
+        self._zoom_center(1.0 / ZOOM_FACTOR)
+
+    def _zoom_center(self, factor):
+        if self.last_result is None:
+            return
+        x0, x1 = self.ax.get_xlim()
+        y0, y1 = self.ax.get_ylim()
+        xc = 0.5 * (x0 + x1)
+        yc = 0.5 * (y0 + y1)
+        self.ax.set_xlim(xc - (xc - x0) * factor, xc + (x1 - xc) * factor)
+        self.ax.set_ylim(yc - (yc - y0) * factor, yc + (y1 - yc) * factor)
+        self.canvas.draw_idle()
+        if self._refresh_job is not None:
+            self.root.after_cancel(self._refresh_job)
+        self._refresh_job = self.root.after(120, self._refresh_curves)
 
     def _on_scroll(self, event):
         """Mouse wheel: zoom in/out around the cursor."""
@@ -647,6 +675,30 @@ class TaylorApp:
         tree.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
 
+    def on_export(self):
+        if self.last_result is None or self.last_func is None:
+            messagebox.showinfo("Nothing to Export", "Please run Calculate first.")
+            return
+        filepath = filedialog.asksaveasfilename(
+            defaultextension=".pdf",
+            filetypes=[("PDF Report", "*.pdf"), ("PNG Graph", "*.png"), ("CSV Table", "*.csv")],
+        )
+        if not filepath:
+            return
+        ext = os.path.splitext(filepath)[1].lower()
+        if ext == ".png":
+            export_figure(self.fig, filepath)
+        elif ext == ".csv":
+            res = self.last_result
+            formulas = res.get("formulas") or [""] * len(res["terms"])
+            with open(filepath, "w", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                writer.writerow(["k", "formula", "term", "running_total"])
+                for k, (fm, tm, sm) in enumerate(zip(formulas, res["terms"], res["sums"]), start=1):
+                    writer.writerow([k, fm, tm, sm])
+        else:
+            self._export_pdf_report(filepath)
+
     def _export_pdf_report(self, filepath):
         """Generate a clean, multi-page PDF report supporting up to 50+ terms without clipping."""
         res = self.last_result
@@ -659,7 +711,6 @@ class TaylorApp:
             for k, (fm, tm, sm) in enumerate(zip(formulas, res["terms"], res["sums"]), start=1)
         ]
 
-        # Split table into chunks of 32 rows per page so 50 terms never clip
         rows_per_page = 32
         table_chunks = [
             all_rows[i:i + rows_per_page]
@@ -685,180 +736,54 @@ class TaylorApp:
             )
 
         with PdfPages(filepath) as pdf:
-            # ---------------------------------------------------------------
-            # PAGE 1: Results Summary + Large Comparison Graph
-            # ---------------------------------------------------------------
             fig1 = Figure(figsize=(8.5, 11.0), dpi=150)
             _add_page_header(fig1, "Results & Visual Comparison", 1)
-
-            results_text = (
-                "RESULTS SUMMARY\n"
-                "──────────────────────────────────────────\n"
-                f"Function   : {label}\n"
-                f"x          : {res['x']}\n"
-                f"Terms (n)  : {res['n']}\n"
-                f"Estimate   : {res['approx']:.10f}\n"
-                f"Real value : {res['reference']:.10f}\n"
-                f"Error      : {res['error']:.10f}"
-            )
-            fig1.text(
-                0.08, 0.895, results_text,
-                ha="left", va="top", fontsize=9.5, family="monospace",
-                bbox=dict(boxstyle="round,pad=0.7", facecolor="#f7f9fc", edgecolor="#cccccc"),
-            )
-
-            ax_graph = fig1.add_axes([0.10, 0.14, 0.80, 0.52])
-            draw_comparison(ax_graph, func, res["n"], res["x"], res["approx"])
+            ax1 = fig1.add_axes([0.12, 0.14, 0.78, 0.68])
+            draw_comparison(ax1, func, res["n"], res["x"], res["approx"])
             if self.partial_var.get():
-                draw_partial_curves(ax_graph, func, res["n"], x_value=res["x"])
-            ax_graph.title.set_fontsize(11)
-            ax_graph.xaxis.label.set_fontsize(9.5)
-            ax_graph.yaxis.label.set_fontsize(9.5)
-            ax_graph.tick_params(labelsize=8.5)
-
+                draw_partial_curves(ax1, func, res["n"], x_value=res["x"])
             pdf.savefig(fig1)
             plt.close(fig1)
 
-            # ---------------------------------------------------------------
-            # PAGE 2: Complete Series Breakdown (Unclipped)
-            # ---------------------------------------------------------------
             fig2 = Figure(figsize=(8.5, 11.0), dpi=150)
-            _add_page_header(fig2, "Complete Series Expansion", 2)
-
-            raw_series = self.series_var.get().splitlines()
-            wrapped_lines = []
-            for line in raw_series:
-                wrapped_lines.extend(
-                    textwrap.wrap(line, width=86, subsequent_indent="    ") or [""]
-                )
-                wrapped_lines.append("")  # blank separator between stages
-
-            series_box_text = "SERIES BREAKDOWN\n" + "─" * 86 + "\n" + "\n".join(wrapped_lines).strip()
+            _add_page_header(fig2, "Series & Summary", 2)
+            summary_lines = [
+                f"Function: {label}",
+                f"x: {res['x']}",
+                f"Terms (n): {res['n']}",
+                f"Estimate: {res['approx']:.10f}",
+                f"Real value: {res['reference']:.10f}",
+                f"Error: {res['error']:.10f}",
+                "",
+                self.series_var.get(),
+            ]
             fig2.text(
-                0.07, 0.895, series_box_text,
-                ha="left", va="top", fontsize=8.0, family="monospace",
-                bbox=dict(boxstyle="round,pad=0.65", facecolor="#f7f9fc", edgecolor="#cccccc"),
+                0.08, 0.88,
+                textwrap.fill("\n".join(summary_lines), width=95, replace_whitespace=False),
+                ha="left", va="top", fontsize=9.5, family=MONO,
             )
-
             pdf.savefig(fig2)
             plt.close(fig2)
 
-            # ---------------------------------------------------------------
-            # PAGE 3+: Paginated Term-by-Term Table
-            # ---------------------------------------------------------------
-            for chunk_idx, chunk in enumerate(table_chunks):
-                page_num = 3 + chunk_idx
-                fig_tbl = Figure(figsize=(8.5, 11.0), dpi=150)
-                start_k = chunk[0][0]
-                end_k = chunk[-1][0]
-                _add_page_header(fig_tbl, f"Term-by-Term Table (Terms {start_k}–{end_k})", page_num)
-
-                ax_table = fig_tbl.add_axes([0.07, 0.06, 0.86, 0.83])
-                ax_table.axis("off")
-
-                tbl = ax_table.table(
+            for idx, chunk in enumerate(table_chunks, start=1):
+                fig_t = Figure(figsize=(8.5, 11.0), dpi=150)
+                _add_page_header(fig_t, f"Term Table (Part {idx} of {len(table_chunks)})", 2 + idx)
+                ax_t = fig_t.add_axes([0.06, 0.08, 0.88, 0.82])
+                ax_t.axis("off")
+                tbl = ax_t.table(
                     cellText=chunk,
-                    colLabels=["k", "Term Formula", "Term Value", "Running Total"],
-                    colWidths=[0.08, 0.44, 0.24, 0.24],
-                    loc="upper center",
+                    colLabels=["k", "Term formula", "Term value", "Running total"],
+                    loc="center",
                     cellLoc="center",
                 )
                 tbl.auto_set_font_size(False)
                 tbl.set_fontsize(8.5)
-                tbl.scale(1.0, 1.35)
-
-                for col_idx in range(4):
-                    header_cell = tbl[(0, col_idx)]
-                    header_cell.set_facecolor("#1f3a8a")
-                    header_cell.get_text().set_color("white")
-                    header_cell.get_text().set_weight("bold")
-
-                # Subtle alternating row stripes matching the app
-                for row_idx in range(1, len(chunk) + 1):
-                    bg = "#f3f6fc" if row_idx % 2 == 1 else "#ffffff"
-                    for col_idx in range(4):
-                        tbl[(row_idx, col_idx)].set_facecolor(bg)
-
-                pdf.savefig(fig_tbl)
-                plt.close(fig_tbl)
-
-    def on_export(self):
-        """Export full report as PDF (default), TXT, CSV, or standalone PNG graph."""
-        if self.last_result is None or self.last_func is None:
-            messagebox.showinfo("Nothing to Export", "Please run Calculate before exporting.")
-            return
-
-        filepath = filedialog.asksaveasfilename(
-            title="Export Taylor Series Results",
-            defaultextension=".pdf",
-            initialfile=f"taylor_{self.last_func}_x{self.last_result['x']}",
-            filetypes=[
-                ("Full PDF Report (*.pdf)", "*.pdf"),
-                ("Text Report (*.txt)", "*.txt"),
-                ("CSV Table (*.csv)", "*.csv"),
-                ("Graph Image Only (*.png)", "*.png"),
-            ],
-        )
-        if not filepath:
-            return
-
-        ext = os.path.splitext(filepath)[1].lower()
-        res = self.last_result
-        label = FUNCTIONS[self.last_func]["label"]
-
-        try:
-            if ext == ".pdf":
-                self._export_pdf_report(filepath)
-                messagebox.showinfo("Export Complete", f"Full PDF report saved to:\n{filepath}")
-            elif ext == ".png":
-                export_figure(self.fig, filepath)
-                messagebox.showinfo("Export Complete", f"Graph image saved to:\n{filepath}")
-            elif ext == ".csv":
-                with open(filepath, "w", newline="", encoding="utf-8") as f:
-                    writer = csv.writer(f)
-                    writer.writerow(["Function", label])
-                    writer.writerow(["x", res["x"]])
-                    writer.writerow(["Terms (n)", res["n"]])
-                    writer.writerow(["Estimate", f"{res['approx']:.10f}"])
-                    writer.writerow(["Real Value", f"{res['reference']:.10f}"])
-                    writer.writerow(["Absolute Error", f"{res['error']:.10f}"])
-                    writer.writerow([])
-                    writer.writerow(["k", "Term Formula", "Term Value", "Running Total"])
-                    formulas = res.get("formulas") or [""] * len(res["terms"])
-                    for k, (fm, tm, sm) in enumerate(zip(formulas, res["terms"], res["sums"]), start=1):
-                        writer.writerow([k, fm, f"{tm:.10f}", f"{sm:.10f}"])
-                messagebox.showinfo("Export Complete", f"CSV table saved to:\n{filepath}")
-            else:
-                with open(filepath, "w", encoding="utf-8") as f:
-                    f.write("TAYLOR SERIES MATHEMATICAL EXPLORER - EXPORT REPORT\n")
-                    f.write("=" * 55 + "\n")
-                    f.write(f"Function   : {label}\n")
-                    f.write(f"x          : {res['x']}\n")
-                    f.write(f"Terms (n)  : {res['n']}\n")
-                    f.write(f"Estimate   : {res['approx']:.10f}\n")
-                    f.write(f"Real value : {res['reference']:.10f}\n")
-                    f.write(f"Error      : {res['error']:.10f}\n\n")
-                    if self.series_var.get():
-                        f.write("SERIES BREAKDOWN\n")
-                        f.write("-" * 55 + "\n")
-                        f.write(self.series_var.get() + "\n\n")
-                    f.write("TERM TABLE\n")
-                    f.write("-" * 55 + "\n")
-                    f.write(f"{'k':<4} {'Formula':<24} {'Term Value':<15} {'Running Total':<15}\n")
-                    formulas = res.get("formulas") or [""] * len(res["terms"])
-                    for k, (fm, tm, sm) in enumerate(zip(formulas, res["terms"], res["sums"]), start=1):
-                        f.write(f"{k:<4} {fm:<24} {tm:<15.6f} {sm:<15.6f}\n")
-                messagebox.showinfo("Export Complete", f"Text report saved to:\n{filepath}")
-        except OSError as err:
-            messagebox.showerror("Export Failed", f"Could not save file:\n{err}")
-
-    def show_error(self, msg):
-        self.error_var.set(msg)
-        self.error_label.configure(bg=self.c["ERROR_BG"] if msg else self.c["BG"])
+                tbl.scale(1, 1.3)
+                pdf.savefig(fig_t)
+                plt.close(fig_t)
 
 
-# Quick standalone test: run `python gui.py`
 if __name__ == "__main__":
-    window = tk.Tk()
-    TaylorApp(window)
-    window.mainloop()
+    root = tk.Tk()
+    app = TaylorApp(root)
+    root.mainloop()
